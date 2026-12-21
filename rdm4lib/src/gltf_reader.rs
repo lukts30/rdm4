@@ -119,6 +119,12 @@ fn read_animation_channel(buffers: &[gltf::buffer::Data], channel: Channel) -> V
     }
 }
 
+fn idle_key_times(duration: f32, intervals: usize) -> impl Iterator<Item = f32> {
+    let intervals = if duration > 0.0 { intervals.max(1) } else { 0 };
+    let step = duration / intervals.max(1) as f32;
+    (0..=intervals).map(move |i| i as f32 * step)
+}
+
 impl<'a> ImportedGltf {
     pub fn try_import(
         f_path: &'a Path,
@@ -338,15 +344,13 @@ impl<'a> ImportedGltf {
                         origin_quaternio_raw.z,
                         origin_quaternio_raw.w,
                     ];
-                    let intervall = t_max as f32 / frames as f32;
-                    let mut v = Vec::with_capacity(frames);
-                    for i in 0..=frames {
-                        v.push(Frame {
+                    let v = idle_key_times(t_max as f32, frames)
+                        .map(|time| Frame {
                             rotation: origin_rotation,
                             translation: origin_translation,
-                            time: i as f32 * intervall,
-                        });
-                    }
+                            time,
+                        })
+                        .collect();
                     warn!("idle_anim: adding idle for joint: {:?}", joint.name);
                     translation_map.insert(joint.name.clone(), v);
                 }
@@ -1024,4 +1028,17 @@ fn find_parent(mesh_node: usize, child_list: &[Option<Vec<usize>>]) -> Option<us
         }
     }
     parent_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_tracks_have_finite_distinct_key_times() {
+        assert!(idle_key_times(0.0, 6).eq([0.0]));
+        assert!(idle_key_times(0.0, 0).eq([0.0]));
+        assert!(idle_key_times(2.0, 0).eq([0.0, 2.0]));
+        assert!(idle_key_times(2.0, 2).eq([0.0, 1.0, 2.0]));
+    }
 }
