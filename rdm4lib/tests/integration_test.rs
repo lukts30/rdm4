@@ -144,6 +144,44 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
+    fn exports_rigid_cargo_cart_with_full_weight_on_its_only_joint() {
+        let output = tempfile::tempdir().unwrap();
+        for clip in ["work01", "work02"] {
+            let mut model = RdModell::from("rdm/harbor_line_subterrain_cargo_cart_lod0.rdm");
+            model.add_skin();
+            model.add_anim(RdAnim::from(format!(
+                "rdm/harbor_line_subterrain_cargo_cart_{clip}.rdm"
+            )));
+            let path = output.path().join(format!("{clip}.glb"));
+            gltf_export::build(model, Some(path.clone()), true, GltfExportFormat::Glb);
+
+            let (document, buffers, _) = gltf::import(path).unwrap();
+            assert_eq!(document.skins().next().unwrap().joints().count(), 1);
+            assert_eq!(document.animations().count(), 1);
+            let primitive = document
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap();
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let count = reader.read_positions().unwrap().count();
+            assert!(reader
+                .read_joints(0)
+                .unwrap()
+                .into_u16()
+                .eq(vec![[0; 4]; count]));
+            assert!(reader
+                .read_weights(0)
+                .unwrap()
+                .into_f32()
+                .eq(vec![[1.0, 0.0, 0.0, 0.0]; count]));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
     fn exports_68_byte_mesh_with_60_hz_animation_preserving_keyframe_times() {
         use binrw::BinReaderExt;
         use rdm4lib::rdm_data_main::{RdmFile, RdmKindMesh};

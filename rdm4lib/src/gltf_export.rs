@@ -363,6 +363,22 @@ impl RdGltfBuilder {
             .count();
         let mut ibuffers = Vec::with_capacity(n);
         let mut wbuffers = Vec::with_capacity(n);
+        // Rigid Anno 2070 meshes can omit both influence streams.
+        if n == 0
+            && self.rdm.joints.as_ref().unwrap().len() == 1
+            && self
+                .rdm
+                .vertex
+                .find_component_offsets(VertexSemantic::Weight)
+                .next()
+                .is_none()
+        {
+            let count = self.rdm.vertex.len() as usize;
+            ibuffers.push(BufferContainer::U8(vec![0; count * 4]));
+            let mut weight = [0; 16];
+            weight[..4].copy_from_slice(&1.0f32.to_le_bytes());
+            wbuffers.push(BufferContainer::U8(weight.repeat(count)));
+        }
         for i in 0..n {
             if let Some(iter) = self.rdm.vertex.iter::<I4b, I4b>(i) {
                 let mut weight_buf =
