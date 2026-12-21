@@ -31,8 +31,9 @@ struct ModelName {
 pub struct VertId {
     #[bw(args_raw = end)]
     pub rdm_container: AnnoPtr<RdmTypedContainer<crate::vertex::VertexIdentifier>>,
-    unknown_shader_id: u8,
-    _padding: [u8; 19],
+    // CFG NumBonesPerVertex is an influence limit, which can exceed the active weights.
+    num_bones_per_vertex: u32,
+    _padding: [u8; 16],
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +346,69 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn reads_bones_per_vertex_as_a_word_in_both_byte_orders() {
+        let num_bones_per_vertex = 0x1234_5678u32;
+        for (path, encoded) in [
+            (
+                "rdm/n_nature_small_stone_02_lod0.rdm",
+                num_bones_per_vertex.to_be_bytes(),
+            ),
+            (
+                "rdm/fishery_others_lod2.rdm",
+                num_bones_per_vertex.to_le_bytes(),
+            ),
+        ] {
+            let mut reader = std::io::Cursor::new(fs::read(path).unwrap());
+            let file: RdmFile<RdmKindMesh> = reader.read_le().unwrap();
+            let offset = file.header1.meta.format_identifiers.ptr as usize + 8 + 4;
+            reader.get_mut()[offset..offset + 4].copy_from_slice(&encoded);
+            reader.set_position(0);
+            let file: RdmFile<RdmKindMesh> = reader.read_le().unwrap();
+            assert_eq!(
+                file.header1.meta.format_identifiers.num_bones_per_vertex,
+                num_bones_per_vertex
+            );
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn writes_bone_limits_for_rigid_indexed_and_weighted_meshes() {
+        for (path, expected) in [
+            ("rdm/harbor_line_subterrain_cargo_cart_lod0.rdm", 0),
+            ("rdm/basalt_crusher_others_lod2.rdm", 1),
+            ("rdm/jellyfish_lod0.rdm", 2),
+        ] {
+            let mut model = RdModell::from(path);
+            model.add_skin();
+            let writer = RdWriter2::new(model);
+            let format = &writer.inner.header1.meta.format_identifiers;
+            assert_eq!(format.num_bones_per_vertex, expected, "{path}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn weighted_mesh_uses_all_four_slots_without_a_compatible_source_limit() {
+        let mut model = RdModell::from("rdm/jellyfish_lod0.rdm");
+        model.add_skin();
+        let source = model.rdmf.take();
+        assert_eq!(num_bones_per_vertex(&model), 4);
+
+        // A sparse edit can use the fourth slot while keeping only two active weights.
+        model.rdmf = source;
+        let mut bytes = model.vertex.as_bytes().to_vec();
+        bytes[28..32].copy_from_slice(&[128, 0, 0, 127]);
+        model.vertex = crate::vertex::VertexFormat2::new(
+            model.vertex.identifiers,
+            model.vertex.vertex_count,
+            32,
+            bytes.into(),
+        );
+        assert_eq!(num_bones_per_vertex(&model), 4);
+    }
+
+    #[test]
     fn reads_68_byte_metadata_without_consuming_the_next_block() {
         for (source, endian) in [
             (
@@ -505,6 +569,43 @@ mod tests {
     }
 }
 
+fn num_bones_per_vertex(model: &RdModell) -> u32 {
+    use crate::vertex::{VertexSemantic, W4b};
+
+    let vertex = &model.vertex;
+    if !model.has_skin()
+        || vertex
+            .find_component_offsets(VertexSemantic::JointIndex)
+            .next()
+            .is_none()
+    {
+        return 0;
+    }
+    let sets = vertex
+        .find_component_offsets(VertexSemantic::Weight)
+        .count();
+    if sets == 0 {
+        return 1;
+    }
+
+    // New meshes have no CFG. Use all packed slots unless the source declares
+    // a narrower limit that still covers every occupied slot.
+    let capacity = 4 * sets as u32;
+    let Some(source) = &model.rdmf else {
+        return capacity;
+    };
+    let limit = source.header1.meta.format_identifiers.num_bones_per_vertex;
+    if !(2..capacity).contains(&limit) || limit.div_ceil(4) != sets as u32 {
+        return capacity;
+    }
+    let unused = limit as usize % 4;
+    let mut weights = vertex.iter::<W4b, W4b>(sets - 1).unwrap();
+    if weights.any(|w| w.data[unused..].iter().any(|&weight| weight != 0)) {
+        return capacity;
+    }
+    limit
+}
+
 pub struct RdWriter2 {
     inner: RdmFile<RdmKindMesh>,
 }
@@ -560,14 +661,7 @@ impl RdWriter2 {
             }),
         };
 
-        // unknown maybe shader id
-        // 0: no anim
-        // 1: _Ib4
-        // 2:
-        // 3: I4b_W4b (eve)
-        // 4: I4b_W4b (other npc)
-        rdm.header1.meta.format_identifiers.unknown_shader_id =
-            if rdm_in.has_skin() { 1 } else { 0 };
+        rdm.header1.meta.format_identifiers.num_bones_per_vertex = num_bones_per_vertex(&rdm_in);
 
         rdm.header1.meta.skeleton_index = if rdm_in.has_skin() { 0 } else { -1 };
 
