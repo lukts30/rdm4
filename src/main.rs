@@ -242,16 +242,17 @@ fn convert_gltf_to_rdm(opts: Opts) -> std::io::Result<()> {
         opts.gltf_mesh_index,
         opts.gltf_node_joint_name_src,
     )
-    .unwrap();
+    .map_err(std::io::Error::other)?;
 
-    let rdm = gltf_reader::ImportedGltf::gltf_to_rdm(
+    let rdm = gltf_reader::ImportedGltf::try_gltf_to_rdm(
         &i_gltf,
         opts.gltf.unwrap(),
         opts.skeleton,
         opts.negative_x_and_v0v2v1,
         opts.no_transform,
         opts.overide_mesh_idx,
-    );
+    )
+    .map_err(std::io::Error::other)?;
 
     if opts.skeleton && opts.animation {
         let jj = rdm.joints.as_ref().unwrap();

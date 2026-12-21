@@ -162,27 +162,19 @@ impl<'a> ImportedGltf {
         self.mesh_node = mesh_instantiating_node as u32;
     }
 
-    fn check_node_name_uniqueness(&self) {
+    fn check_node_name_uniqueness(&self) -> Result<(), &'static str> {
         if self.name_setting == ResolveNodeName::UniqueName {
-            let error_msg = "
-            This converter by default matches gltf node names to rdm bone names and therefore requires that the gltf node.name property exists and that it is unique. 
-            To instead use gltf node index as a source for rdm bone name use option `-u=UnstableIndex, --gltf-node-joint-name-src=UnstableIndex`";
-            let len = self.gltf.nodes().len();
-            let no_dupes: HashSet<&str> = self
-                .gltf
-                .nodes()
-                .map(|e| {
-                    e.name()
-                        .unwrap_or_else(|| panic!("node.name property unset! {}", error_msg))
-                })
-                .collect();
-            assert_eq!(
-                len,
-                no_dupes.len(),
-                "node.name property is not unique! Same value for node.name is used multiple times! {}",
-                error_msg
-            );
+            let mut names = HashSet::new();
+            for node in self.gltf.nodes() {
+                let name = node
+                    .name()
+                    .ok_or("missing node name, use -u UnstableIndex")?;
+                if !names.insert(name) {
+                    return Err("duplicate node name, use -u UnstableIndex");
+                }
+            }
         }
+        Ok(())
     }
 
     fn node_get_name(&self, target_node: &Node) -> String {
@@ -387,32 +379,49 @@ impl<'a> ImportedGltf {
         no_transform: bool,
         overide_mesh_idx: Option<Vec<u32>>,
     ) -> RdModell {
+        self.try_gltf_to_rdm(
+            dst_format,
+            load_skin,
+            negative_x_and_v0v2v1,
+            no_transform,
+            overide_mesh_idx,
+        )
+        .unwrap()
+    }
+
+    /// Convert the selected mesh, reporting unsupported skin inputs before writing.
+    pub fn try_gltf_to_rdm(
+        &self,
+        dst_format: TargetVertexFormat,
+        load_skin: bool,
+        negative_x_and_v0v2v1: bool,
+        no_transform: bool,
+        overide_mesh_idx: Option<Vec<u32>>,
+    ) -> Result<RdModell, &'static str> {
         if negative_x_and_v0v2v1 {
             warn!("negative_x_and_v0v2v1: {}", negative_x_and_v0v2v1);
             warn!("negative_x_and_v0v2v1 may cause lighting artifacts !");
         }
-        let gltf_imp = self
-            .read_mesh(
-                dst_format,
-                load_skin,
-                negative_x_and_v0v2v1,
-                no_transform,
-                overide_mesh_idx,
-            )
-            .unwrap();
+        let gltf_imp = self.read_mesh(
+            dst_format,
+            load_skin,
+            negative_x_and_v0v2v1,
+            no_transform,
+            overide_mesh_idx,
+        )?;
         let vertices = gltf_imp.1;
         let triangles = gltf_imp.2;
 
         let joints_vec = if load_skin {
-            self.check_node_name_uniqueness();
-            Some(self.read_skin())
+            self.check_node_name_uniqueness()?;
+            Some(self.read_skin()?)
         } else {
             None
         };
 
         // todo!("TODO : FIX ME !!!");
         let mesh_info_vec = gltf_imp.4;
-        RdModell {
+        Ok(RdModell {
             rdmf: None,
             mesh_info: mesh_info_vec,
             joints: joints_vec,
@@ -420,14 +429,16 @@ impl<'a> ImportedGltf {
             vertex: vertices,
             anim: None,
             mat: None,
-        }
+        })
     }
 
-    fn read_skin(&self) -> Vec<RdJoint> {
+    fn read_skin(&self) -> Result<Vec<RdJoint>, &'static str> {
         let mut out_joints_vec = Vec::new();
         let node_with_skin = self.gltf.nodes().nth(self.mesh_node.try_into().unwrap());
 
-        let skin = node_with_skin.unwrap().skin().unwrap();
+        let skin = node_with_skin
+            .and_then(|node| node.skin())
+            .ok_or("selected mesh has no skin")?;
         {
             let mut node_names_vec: Vec<String> = Vec::new();
 
@@ -476,7 +487,7 @@ impl<'a> ImportedGltf {
         while check {
             check = self.create_joints_from_non_skin_nodes(&mut out_joints_vec);
         }
-        out_joints_vec
+        Ok(out_joints_vec)
     }
 
     fn create_joints_from_non_skin_nodes(&self, rdjoint: &mut Vec<RdJoint>) -> bool {
@@ -646,7 +657,7 @@ impl<'a> ImportedGltf {
                     _ => {
                         warn!("      Mesh #{}, primitive #{}: no joint attributes read (missing or unused by destination format)", mesh.index(), primitive.index());
                         if load_skin {
-                            panic!("No joints in glTF file but --skeleton flag was set!")
+                            return Err("--skeleton requires JOINTS_0 and a vertex format with joint indices");
                         }
                         vec![[0, 0, 0, 0]]
                     }
@@ -658,6 +669,17 @@ impl<'a> ImportedGltf {
                 // always read the weight data when reading the joints, even if we end up discarding them.
                 let read_weights = read_joints;
 
+                if load_skin {
+                    for (semantic, _) in primitive.attributes() {
+                        if let gltf::Semantic::Weights(set @ 1..) = semantic {
+                            let weights = reader.read_weights(set).unwrap().into_f32();
+                            if weights.flatten().any(|w| w != 0.0) {
+                                warn!("Mesh #{}, primitive #{}: ignoring additional influences in WEIGHTS_{set}, only WEIGHTS_0 is supported", mesh.index(), primitive.index());
+                            }
+                        }
+                    }
+                }
+
                 //WEIGHTS
                 let wvecarr: Vec<[f32; 4]> = match reader.read_weights(0) {
                     Some(weight) if read_weights => {
@@ -668,7 +690,7 @@ impl<'a> ImportedGltf {
                     _ => {
                         warn!("      Mesh #{}, primitive #{}: no weight attributes read (missing or unused by destination format)", mesh.index(), primitive.index());
                         if load_skin {
-                            panic!("No joints/weights in glTF file but --skeleton flag was set!")
+                            return Err("--skeleton requires WEIGHTS_0");
                         }
                         vec![[0.0, 0.0, 0.0, 0.0]]
                     }
@@ -895,7 +917,7 @@ impl<'a> ImportedGltf {
                 vertsize,
                 verts_vec.freeze(),
             );
-            return Some((
+            return Ok((
                 vertsize,
                 verts,
                 merged_triangle_vec,
@@ -903,7 +925,7 @@ impl<'a> ImportedGltf {
                 mesh_info,
             ));
         }
-        None
+        Err("selected mesh is missing")
     }
 }
 
@@ -934,7 +956,7 @@ fn create_joint(mut mat4_init: Matrix4<f32>, name: String, parent: u32) -> RdJoi
     }
 }
 
-type ReadMeshOutput = Option<(u32, VertexFormat2, Vec<Triangle>, u32, Vec<MeshInfo>)>;
+type ReadMeshOutput = Result<(u32, VertexFormat2, Vec<Triangle>, u32, Vec<MeshInfo>), &'static str>;
 
 fn find_first_mesh_instantiating_node(gltf: &gltf::Document, mesh_idx: usize) -> Option<usize> {
     for (i, node) in gltf.nodes().enumerate() {
