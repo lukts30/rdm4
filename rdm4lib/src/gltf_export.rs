@@ -7,7 +7,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     str::FromStr,
 };
 
@@ -1095,6 +1095,16 @@ impl From<RdModell> for RdGltfBuilder {
 }
 
 pub fn build(rdm: RdModell, dir: Option<PathBuf>, create_new: bool, config: GltfExportFormat) {
+    try_build(rdm, dir, create_new, config).unwrap();
+}
+
+/// Export a model, reporting destination errors to the caller.
+pub fn try_build(
+    rdm: RdModell,
+    dir: Option<PathBuf>,
+    create_new: bool,
+    config: GltfExportFormat,
+) -> io::Result<()> {
     let mat_opt = rdm.mat.clone();
     let mut b = RdGltfBuilder::from(rdm);
     b.run_dds(config == GltfExportFormat::Glb);
@@ -1107,7 +1117,7 @@ pub fn build(rdm: RdModell, dir: Option<PathBuf>, create_new: bool, config: Gltf
 
     let p = b.build();
     info!("Built glTF");
-    p.write_gltf(dir, mat_opt, create_new, config);
+    p.write_gltf(dir, mat_opt, create_new, config)
 }
 
 struct RdGltf {
@@ -1198,12 +1208,17 @@ impl RdGltf {
         optmat: Option<RdMaterial>,
         create_new: bool,
         config: GltfExportFormat,
-    ) {
-        let mut file = dir.unwrap_or_else(|| {
-            let f = PathBuf::from("gltf_out");
-            let _ = fs::create_dir(&f);
-            f
-        });
+    ) -> io::Result<()> {
+        fn at(path: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
+            move |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+        }
+        let mut file = if let Some(path) = dir {
+            path
+        } else {
+            let path = PathBuf::from("gltf_out");
+            fs::create_dir_all(&path).map_err(at(&path))?;
+            path
+        };
 
         if file.is_dir() {
             file.push("out");
@@ -1216,13 +1231,13 @@ impl RdGltf {
         info!("Writing glTF {:?}", file);
         let output_path = file.clone();
 
-        let mut writer = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        options
             .write(true)
             .create(true)
             .truncate(true)
-            .create_new(create_new)
-            .open(&file)
-            .expect("I/O error");
+            .create_new(create_new);
+        let mut writer = options.open(&file).map_err(at(&file))?;
 
         match config {
             GltfExportFormat::Glb => {
@@ -1238,14 +1253,16 @@ impl RdGltf {
                     json: Cow::from(&j),
                     bin: Some(Cow::from(self.buffers[0].get_bytes())),
                 };
-                glb.to_writer(writer).expect("I/O error");
+                glb.to_writer(writer)
+                    .map_err(io::Error::other)
+                    .map_err(at(&file))?;
                 debug!("json: {}", glb.json.len());
                 debug!("bin: {}", self.buffers[0].get_bytes_len_padded());
             }
             _ => {
                 let vjson = json::serialize::to_vec_pretty(&self.root.unwrap())
                     .expect("Serialization error");
-                writer.write_all(&vjson).expect("I/O error");
+                writer.write_all(&vjson).map_err(at(&file))?;
 
                 debug!("wrote json to disk!");
 
@@ -1256,14 +1273,8 @@ impl RdGltf {
                     let mut file_path = udir.clone();
                     file_path.push(format!("buffer{}.bin", i));
                     debug!("write_all {:?}", file_path);
-                    let mut writer = OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .create_new(create_new)
-                        .open(&file_path)
-                        .expect("I/O error");
-                    bin.to_writer(&mut writer).unwrap();
+                    let mut writer = options.open(&file_path).map_err(at(&file_path))?;
+                    bin.to_writer(&mut writer).map_err(at(&file_path))?;
                 }
 
                 // copy converted png from tmp to dest
@@ -1275,12 +1286,13 @@ impl RdGltf {
                         let mut dst_file = udir.join(e.file_stem().unwrap());
                         dst_file.set_extension("PNG");
                         debug!("copy: {:?} to {:?}", src, dst_file);
-                        fs::copy(src, &dst_file).unwrap();
+                        fs::copy(src, &dst_file).map_err(at(&dst_file))?;
                     }
                 }
             }
         }
         info!("Wrote glTF {:?}", output_path);
+        Ok(())
     }
 
     fn push_buffer(&mut self, b: BufferContainer) -> PushBufferResult {

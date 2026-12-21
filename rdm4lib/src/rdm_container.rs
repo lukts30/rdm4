@@ -351,23 +351,21 @@ where
             if !PTR_NULLABLE {
                 return Err(binrw::Error::AssertFail {
                     message: "No value for non nullable ptr!".into(),
-                    pos: writer.stream_position().unwrap(),
+                    pos: writer.stream_position()?,
                 });
             }
-            0u32.write_options(writer, endian, ()).unwrap();
+            0u32.write_options(writer, endian, ())?;
             return Ok(());
         }
         debug!("write_options_args {:?}", *args);
-        (*args as u32 + 8)
-            .write_options(writer, endian, ())
-            .unwrap();
+        (*args as u32 + 8).write_options(writer, endian, ())?;
 
-        let pos_end = writer.stream_position().unwrap();
-        writer.seek(SeekFrom::Start(*args)).unwrap();
+        let pos_end = writer.stream_position()?;
+        writer.seek(SeekFrom::Start(*args))?;
         let pointed_to_data = self.deref().deref();
-        pointed_to_data.write_options(writer, endian, ()).unwrap();
-        *args = writer.stream_position().unwrap();
-        writer.seek(SeekFrom::Start(pos_end)).unwrap();
+        pointed_to_data.write_options(writer, endian, ())?;
+        *args = writer.stream_position()?;
+        writer.seek(SeekFrom::Start(pos_end))?;
 
         Ok(())
     }
@@ -391,7 +389,7 @@ where
     ) -> binrw::BinResult<()> {
         self.info.write_options(writer, endian, ())?;
 
-        let pos_start = writer.stream_position().unwrap();
+        let pos_start = writer.stream_position()?;
         let mut end = pos_start + (self.info.count * self.info.part_size) as u64;
 
         assert!(self.storage.len() == self.info.count || !N);
@@ -401,14 +399,14 @@ where
 
         self.storage.write_options(writer, endian, &mut end)?;
 
-        let pos_end = writer.stream_position().unwrap();
+        let pos_end = writer.stream_position()?;
 
         assert_eq!(
             pos_end - pos_start,
             (self.info.count * self.info.part_size) as u64
         );
 
-        writer.seek(SeekFrom::Start(end)).unwrap();
+        writer.seek(SeekFrom::Start(end))?;
         Ok(())
     }
 }

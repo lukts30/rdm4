@@ -569,6 +569,31 @@ mod tests {
     }
 }
 
+pub(crate) fn output_path(dir: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    if let Some(path) = dir {
+        return Ok(path);
+    }
+    let path = PathBuf::from("rdm_out");
+    fs::create_dir_all(&path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    Ok(path)
+}
+
+impl<T: RdmFileType> RdmFile<T> {
+    pub(crate) fn write_to(&self, file: &std::path::Path, create_new: bool) -> std::io::Result<()> {
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .create_new(create_new)
+            .open(file)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", file.display())))?;
+        writer
+            .write_type_args(self, binrw::Endian::Little, ())
+            .map_err(|e| std::io::Error::other(format!("{}: {e}", file.display())))
+    }
+}
+
 fn num_bones_per_vertex(model: &RdModell) -> u32 {
     use crate::vertex::{VertexSemantic, W4b};
 
@@ -612,30 +637,21 @@ pub struct RdWriter2 {
 
 impl RdWriter2 {
     pub fn write_rdm(self, dir: Option<PathBuf>, create_new: bool) -> PathBuf {
-        let mut file = dir.unwrap_or_else(|| {
-            let f = PathBuf::from("rdm_out");
-            let _ = fs::create_dir(&f);
-            f
-        });
+        self.try_write_rdm(dir, create_new).unwrap()
+    }
+
+    /// Write the mesh and report output errors with the destination path.
+    pub fn try_write_rdm(self, dir: Option<PathBuf>, create_new: bool) -> std::io::Result<PathBuf> {
+        let mut file = output_path(dir)?;
         if file.is_dir() {
             file.push("out.rdm");
         }
 
         info!("Writing RDM {:?}", file);
-        let mut writer = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .create_new(create_new)
-            .open(&file)
-            .expect("I/O error");
-
-        writer
-            .write_type_args(&self.inner, binrw::Endian::Little, ())
-            .unwrap();
+        self.inner.write_to(&file, create_new)?;
         info!("Wrote RDM {:?}", file);
 
-        file.as_path().into()
+        Ok(file)
     }
 
     pub fn new(rdm_in: RdModell) -> RdWriter2 {
