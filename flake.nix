@@ -96,6 +96,12 @@
               cargoLock.lockFile = ./Cargo.lock;
             };
             default = config.packages.rdm4-bin;
+          }
+          // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+            gltf_validator-windows = import ./nix/gltf-validator.nix {
+              inherit pkgs;
+              windows = true;
+            };
           };
 
           devShells.default = pkgs.mkShell {
