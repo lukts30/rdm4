@@ -99,6 +99,11 @@ jobs:
         with:
           name: rdm4-linux-x64
           path: ./rdm4-linux-x64
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: rdm4-macos-arm64
+          path: ./rdm4-macos-arm64
       - name: Download windows artifact
         uses: actions/download-artifact@v8
         with:
@@ -109,9 +114,11 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qq install libarchive-tools
           mkdir package
-          ls -lah
+          # Artifact downloads reset Unix file permissions.
+          chmod 755 rdm4-linux-x64/rdm4-bin rdm4-macos-arm64/rdm4-bin
           bsdtar -caf ./package/rdm4-windows-x64.zip rdm4-windows-x64
           bsdtar -caf ./package/rdm4-linux-x64.zip rdm4-linux-x64
+          bsdtar -caf ./package/rdm4-macos-arm64.zip rdm4-macos-arm64
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
@@ -127,3 +134,4 @@ jobs:
           files: |
             ./package/rdm4-windows-x64.zip
             ./package/rdm4-linux-x64.zip
+            ./package/rdm4-macos-arm64.zip
