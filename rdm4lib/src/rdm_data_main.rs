@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn preserves_mesh_bytes_when_read_and_written() {
         let data = fs::read("rdm/fishery_others_cutout_lod0.rdm").unwrap();
 
