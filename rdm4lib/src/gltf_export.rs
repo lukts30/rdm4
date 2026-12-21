@@ -419,7 +419,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Weights(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
 
@@ -432,7 +432,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Joints(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -658,7 +658,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::TexCoords(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -860,7 +860,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Normals),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -895,7 +895,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Tangents),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -919,7 +919,7 @@ impl RdGltfBuilder {
                 None,
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ElementArrayBuffer)),
             );
             accessor_idx_meshes.push(acc);
         }

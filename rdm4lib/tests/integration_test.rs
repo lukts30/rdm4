@@ -64,6 +64,21 @@ mod tests {
         );
 
         let gltf_path = output_dir.path().join("out.gltf");
+        use gltf::buffer::Target;
+        let document = gltf::Gltf::open(&gltf_path).unwrap();
+        for primitive in document.meshes().next().unwrap().primitives() {
+            for (_, attribute) in primitive.attributes() {
+                assert_eq!(
+                    attribute.view().unwrap().target(),
+                    Some(Target::ArrayBuffer)
+                );
+            }
+            assert_eq!(
+                primitive.indices().unwrap().view().unwrap().target(),
+                Some(Target::ElementArrayBuffer)
+            );
+        }
+
         if cfg!(target_os = "windows") {
             Command::new("gltf_validator.exe")
                 .arg("-ar")
