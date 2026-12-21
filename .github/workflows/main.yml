@@ -24,8 +24,40 @@ jobs:
         run: cargo fetch
       - name: cargo clippy
         run: cargo clippy --tests -- -D warnings
+  validator:
+    name: Build glTF Validator (${{ matrix.name }})
+    strategy:
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-latest
+            package: gltf_validator-linux
+          - name: macos
+            os: macos-15
+            package: gltf_validator
+          - name: windows
+            os: ubuntu-latest
+            package: gltf_validator-windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build glTF Validator
+        run: |
+          out=$(nix build --no-link --print-out-paths --no-write-lock-file .#${{ matrix.package }})
+          cp -R "$out/bin" validator
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gltf-validator-${{ matrix.name }}
+          path: validator/
+          if-no-files-found: error
   test:
     name: Test
+    needs: validator
     strategy:
       matrix:
         name: [windows, linux, macos]
@@ -48,21 +80,15 @@ jobs:
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Nix
-        if: runner.os != 'Windows'
-        uses: cachix/install-nix-action@v31
+      - uses: actions/download-artifact@v8
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-      - name: Build native glTF Validator
-        if: runner.os != 'Windows'
+          name: gltf-validator-${{ matrix.name }}
+          path: validator
+      - name: Add glTF Validator to PATH
+        shell: bash
         run: |
-          validator=$(nix build --no-link --print-out-paths --no-write-lock-file .#gltf_validator)
-          echo "$validator/bin" >> "$GITHUB_PATH"
-      - name: get glTF Validator (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: curl -L https://github.com/KhronosGroup/glTF-Validator/releases/download/2.0.0-dev.3.10/gltf_validator-2.0.0-dev.3.10-win64.zip > vali.zip && tar xvfJ vali.zip
+          chmod +x validator/gltf_validator*
+          echo "$GITHUB_WORKSPACE/validator" >> "$GITHUB_PATH"
       - name: get texconv (Windows)
         if: runner.os == 'Windows'
         shell: powershell
