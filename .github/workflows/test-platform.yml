@@ -23,12 +23,20 @@ jobs:
     runs-on: ${{ inputs.validator_runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: Cache glTF Validator
+        id: validator
+        uses: actions/cache@v6
+        with:
+          path: validator/
+          key: gltf-validator-${{ inputs.platform }}-${{ inputs.validator_package }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'rdm4lib/rdm/gltf/triangle.gltf') }}
       - name: Install Nix
+        if: steps.validator.outputs.cache-hit != 'true'
         uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - name: Build glTF Validator
+        if: steps.validator.outputs.cache-hit != 'true'
         env:
           PACKAGE: ${{ inputs.validator_package }}
         run: |
