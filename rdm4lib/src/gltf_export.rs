@@ -680,7 +680,7 @@ impl RdGltfBuilder {
                 let image = json::Image {
                     uri: Some(format!("{}{}", fname, ".PNG")),
                     buffer_view: None,
-                    mime_type: None,
+                    mime_type: Some(json::image::MimeType("image/png".into())),
                     extensions: None,
                     extras: None,
                     name: None,
@@ -745,7 +745,6 @@ impl RdGltfBuilder {
                     f.read_to_end(&mut buffer).unwrap();
 
                     e.uri = None;
-                    e.mime_type = Some(json::image::MimeType("image/png".to_string()));
                     let buffer_view_idx = RdGltfBuilder::put_buffer_and_view(
                         &mut self.obj,
                         BufferContainer::U8(buffer),
@@ -1287,4 +1286,20 @@ struct PushBufferResult {
     file_name: String,
     len: u32,
     idx: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn linked_png_has_a_mime_type() {
+        let mut model = RdModell::from("rdm/fishery_others_lod2.rdm");
+        model.mat = Some(RdMaterial::from("diffuse.dds"));
+        let builder = RdGltfBuilder::from(model);
+        let image = &builder.image_vec[0];
+        assert_eq!(image.uri.as_deref(), Some("diffuse.PNG"));
+        assert_eq!(image.mime_type.as_ref().unwrap().0, "image/png");
+    }
 }
