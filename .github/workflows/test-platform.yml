@@ -1,0 +1,82 @@
+name: Test platform
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      validator_runner:
+        required: true
+        type: string
+      validator_package:
+        required: true
+        type: string
+      test_runner:
+        required: true
+        type: string
+      binary:
+        required: true
+        type: string
+jobs:
+  validator:
+    name: Build glTF Validator
+    runs-on: ${{ inputs.validator_runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build glTF Validator
+        env:
+          PACKAGE: ${{ inputs.validator_package }}
+        run: |
+          out=$(nix build --no-link --print-out-paths --no-write-lock-file ".#$PACKAGE")
+          cp -R "$out/bin" validator
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gltf-validator-${{ inputs.platform }}
+          path: validator/
+          if-no-files-found: error
+  test:
+    name: Test
+    needs: validator
+    runs-on: ${{ inputs.test_runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
+        with:
+          name: gltf-validator-${{ inputs.platform }}
+          path: validator
+      - name: Add glTF Validator to PATH
+        shell: bash
+        run: |
+          chmod +x validator/gltf_validator*
+          echo "$GITHUB_WORKSPACE/validator" >> "$GITHUB_PATH"
+      - name: get texconv (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          curl.exe -O -L https://github.com/microsoft/DirectXTex/releases/download/apr2021/texconv.exe
+          pwd | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: cargo fetch
+        run: cargo fetch --locked
+      - name: cargo test build
+        run: cargo build --tests --release --workspace --locked
+      - name: cargo test
+        run: cargo test --release --workspace --locked
+      - name: cargo build release
+        run: cargo build --release --workspace --locked
+      - name: Verify Apple Silicon binary
+        if: runner.os == 'macOS'
+        run: |
+          lipo target/release/rdm4-bin -verify_arch arm64
+          target/release/rdm4-bin --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rdm4-${{ inputs.platform }}
+          path: target/release/${{ inputs.binary }}
