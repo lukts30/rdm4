@@ -47,36 +47,6 @@
         }:
         let
           cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
-          # macOS build is x86_64 and runs via Rosetta on arm64.
-          gltfValidatorVersion = "2.0.0-dev.3.10";
-          gltfValidatorBin = pkgs.stdenvNoCC.mkDerivation {
-            pname = "gltf_validator-bin";
-            version = gltfValidatorVersion;
-
-            src = pkgs.fetchurl (
-              if isDarwin then
-                {
-                  url = "https://github.com/KhronosGroup/glTF-Validator/releases/download/${gltfValidatorVersion}/gltf_validator-${gltfValidatorVersion}-macos64.tar.xz";
-                  hash = "sha256-vOic7qALTTGRqHeQGPQXRLhKRTmxJ0ZdY7qDrQ8kP+8=";
-                }
-              else
-                {
-                  url = "https://github.com/KhronosGroup/glTF-Validator/releases/download/${gltfValidatorVersion}/gltf_validator-${gltfValidatorVersion}-linux64.tar.xz";
-                  hash = "sha256-Fo66iHlkElq+F66XiZs40LPP1zwmbHhCTBlJKd3LxSI=";
-                }
-            );
-
-            dontConfigure = true;
-            dontBuild = true;
-            sourceRoot = ".";
-
-            installPhase = ''
-              runHook preInstall
-              install -Dm755 gltf_validator $out/bin/gltf_validator
-              runHook postInstall
-            '';
-          };
         in
         {
           treefmt = {
@@ -117,17 +87,7 @@
           };
 
           packages = {
-            gltf_validator =
-              if isDarwin then
-                gltfValidatorBin
-              else
-                pkgs.buildFHSEnv {
-                  name = "gltf_validator";
-                  targetPkgs = pkgs: [
-                    pkgs.stdenv.cc.cc.lib
-                  ];
-                  runScript = "${gltfValidatorBin}/bin/gltf_validator";
-                };
+            gltf_validator = import ./nix/gltf-validator.nix { inherit pkgs; };
 
             rdm4-bin = pkgs.rustPlatform.buildRustPackage {
               pname = cargoToml.package.name;
@@ -136,6 +96,37 @@
               cargoLock.lockFile = ./Cargo.lock;
             };
             default = config.packages.rdm4-bin;
+          }
+          // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+            # The Ubuntu test runner has no Nix store. Keep the Dart snapshot
+            # at its original offset and EOF when changing the ELF interpreter.
+            gltf_validator-linux =
+              pkgs.runCommand "gltf_validator-linux"
+                {
+                  nativeBuildInputs = [
+                    pkgs.python3
+                    pkgs.patchelf
+                  ];
+                }
+                ''
+                  install -Dm755 ${config.packages.gltf_validator}/bin/gltf_validator "$out/bin/gltf_validator"
+                  cd "$out/bin"
+                  python3 - "$(patchelf --print-interpreter gltf_validator)" <<'PY'
+                  from pathlib import Path
+                  import sys
+
+                  exe = Path("gltf_validator")
+                  data = exe.read_bytes()
+                  old = sys.argv[1].encode() + b"\0"
+                  new = b"/lib64/ld-linux-x86-64.so.2\0"
+                  assert len(new) <= len(old) and data.count(old) == 1
+                  exe.write_bytes(data.replace(old, new.ljust(len(old), b"\0")))
+                  PY
+                '';
+            gltf_validator-windows = import ./nix/gltf-validator.nix {
+              inherit pkgs;
+              windows = true;
+            };
           };
 
           devShells.default = pkgs.mkShell {
