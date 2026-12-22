@@ -1,13 +1,10 @@
-use binrw::{binrw, BinWriterExt};
+use binrw::binrw;
 use rdm_derive::RdmStructSize;
-use std::{
-    fs::{self, OpenOptions},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 use crate::{rdm_anim::RdAnim, rdm_container::*};
 use crate::{
-    rdm_data_main::{RdmFile, RdmKindAnim},
+    rdm_data_main::{output_path, RdmFile, RdmKindAnim},
     RDMStructSizeTr,
 };
 
@@ -116,33 +113,30 @@ pub struct RdAnimWriter2 {
 
 impl RdAnimWriter2 {
     pub fn write_anim_rdm(self, dir: Option<PathBuf>, create_new: bool) {
-        let mut file = dir.unwrap_or_else(|| {
-            let f = PathBuf::from("rdm_out");
-            let _ = fs::create_dir(&f);
-            f
-        });
+        self.try_write_anim_rdm(dir, create_new).unwrap()
+    }
+
+    /// Write the animation and report output errors with the destination path.
+    pub fn try_write_anim_rdm(self, dir: Option<PathBuf>, create_new: bool) -> std::io::Result<()> {
+        let mut file = output_path(dir)?;
         if file.is_dir() {
             file.push(self.name);
         } else {
-            let n = file.file_stem().unwrap();
+            let n = file.file_stem().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("invalid animation output path: {}", file.display()),
+                )
+            })?;
             let anim_name = format!("{}_{}", n.to_string_lossy(), self.name);
             file.set_file_name(anim_name);
         }
         file.set_extension("rdm");
 
         info!("Writing animation {:?}", file);
-        let mut writer = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .create_new(create_new)
-            .open(&file)
-            .expect("I/O error");
-
-        writer
-            .write_type_args(&self.export, binrw::Endian::Little, ())
-            .unwrap();
+        self.export.write_to(&file, create_new)?;
         info!("Wrote animation {:?}", file);
+        Ok(())
     }
 
     pub fn new(anim_input: RdAnim) -> Self {

@@ -7,7 +7,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     str::FromStr,
 };
 
@@ -363,6 +363,22 @@ impl RdGltfBuilder {
             .count();
         let mut ibuffers = Vec::with_capacity(n);
         let mut wbuffers = Vec::with_capacity(n);
+        // Rigid Anno 2070 meshes can omit both influence streams.
+        if n == 0
+            && self.rdm.joints.as_ref().unwrap().len() == 1
+            && self
+                .rdm
+                .vertex
+                .find_component_offsets(VertexSemantic::Weight)
+                .next()
+                .is_none()
+        {
+            let count = self.rdm.vertex.len() as usize;
+            ibuffers.push(BufferContainer::U8(vec![0; count * 4]));
+            let mut weight = [0; 16];
+            weight[..4].copy_from_slice(&1.0f32.to_le_bytes());
+            wbuffers.push(BufferContainer::U8(weight.repeat(count)));
+        }
         for i in 0..n {
             if let Some(iter) = self.rdm.vertex.iter::<I4b, I4b>(i) {
                 let mut weight_buf =
@@ -419,7 +435,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Weights(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
 
@@ -432,7 +448,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Joints(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -658,7 +674,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::TexCoords(i as u32)),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -680,7 +696,7 @@ impl RdGltfBuilder {
                 let image = json::Image {
                     uri: Some(format!("{}{}", fname, ".PNG")),
                     buffer_view: None,
-                    mime_type: None,
+                    mime_type: Some(json::image::MimeType("image/png".into())),
                     extensions: None,
                     extras: None,
                     name: None,
@@ -745,7 +761,6 @@ impl RdGltfBuilder {
                     f.read_to_end(&mut buffer).unwrap();
 
                     e.uri = None;
-                    e.mime_type = Some(json::image::MimeType("image/png".to_string()));
                     let buffer_view_idx = RdGltfBuilder::put_buffer_and_view(
                         &mut self.obj,
                         BufferContainer::U8(buffer),
@@ -860,7 +875,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Normals),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -895,7 +910,7 @@ impl RdGltfBuilder {
                 Some(json::mesh::Semantic::Tangents),
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ArrayBuffer)),
             );
         }
     }
@@ -919,7 +934,7 @@ impl RdGltfBuilder {
                 None,
                 None,
                 None,
-                None,
+                Some(Valid(json::buffer::Target::ElementArrayBuffer)),
             );
             accessor_idx_meshes.push(acc);
         }
@@ -1080,6 +1095,16 @@ impl From<RdModell> for RdGltfBuilder {
 }
 
 pub fn build(rdm: RdModell, dir: Option<PathBuf>, create_new: bool, config: GltfExportFormat) {
+    try_build(rdm, dir, create_new, config).unwrap();
+}
+
+/// Export a model, reporting destination errors to the caller.
+pub fn try_build(
+    rdm: RdModell,
+    dir: Option<PathBuf>,
+    create_new: bool,
+    config: GltfExportFormat,
+) -> io::Result<()> {
     let mat_opt = rdm.mat.clone();
     let mut b = RdGltfBuilder::from(rdm);
     b.run_dds(config == GltfExportFormat::Glb);
@@ -1092,7 +1117,7 @@ pub fn build(rdm: RdModell, dir: Option<PathBuf>, create_new: bool, config: Gltf
 
     let p = b.build();
     info!("Built glTF");
-    p.write_gltf(dir, mat_opt, create_new, config);
+    p.write_gltf(dir, mat_opt, create_new, config)
 }
 
 struct RdGltf {
@@ -1183,12 +1208,17 @@ impl RdGltf {
         optmat: Option<RdMaterial>,
         create_new: bool,
         config: GltfExportFormat,
-    ) {
-        let mut file = dir.unwrap_or_else(|| {
-            let f = PathBuf::from("gltf_out");
-            let _ = fs::create_dir(&f);
-            f
-        });
+    ) -> io::Result<()> {
+        fn at(path: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
+            move |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+        }
+        let mut file = if let Some(path) = dir {
+            path
+        } else {
+            let path = PathBuf::from("gltf_out");
+            fs::create_dir_all(&path).map_err(at(&path))?;
+            path
+        };
 
         if file.is_dir() {
             file.push("out");
@@ -1201,13 +1231,13 @@ impl RdGltf {
         info!("Writing glTF {:?}", file);
         let output_path = file.clone();
 
-        let mut writer = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        options
             .write(true)
             .create(true)
             .truncate(true)
-            .create_new(create_new)
-            .open(&file)
-            .expect("I/O error");
+            .create_new(create_new);
+        let mut writer = options.open(&file).map_err(at(&file))?;
 
         match config {
             GltfExportFormat::Glb => {
@@ -1223,14 +1253,16 @@ impl RdGltf {
                     json: Cow::from(&j),
                     bin: Some(Cow::from(self.buffers[0].get_bytes())),
                 };
-                glb.to_writer(writer).expect("I/O error");
+                glb.to_writer(writer)
+                    .map_err(io::Error::other)
+                    .map_err(at(&file))?;
                 debug!("json: {}", glb.json.len());
                 debug!("bin: {}", self.buffers[0].get_bytes_len_padded());
             }
             _ => {
                 let vjson = json::serialize::to_vec_pretty(&self.root.unwrap())
                     .expect("Serialization error");
-                writer.write_all(&vjson).expect("I/O error");
+                writer.write_all(&vjson).map_err(at(&file))?;
 
                 debug!("wrote json to disk!");
 
@@ -1241,14 +1273,8 @@ impl RdGltf {
                     let mut file_path = udir.clone();
                     file_path.push(format!("buffer{}.bin", i));
                     debug!("write_all {:?}", file_path);
-                    let mut writer = OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .create_new(create_new)
-                        .open(&file_path)
-                        .expect("I/O error");
-                    bin.to_writer(&mut writer).unwrap();
+                    let mut writer = options.open(&file_path).map_err(at(&file_path))?;
+                    bin.to_writer(&mut writer).map_err(at(&file_path))?;
                 }
 
                 // copy converted png from tmp to dest
@@ -1260,12 +1286,13 @@ impl RdGltf {
                         let mut dst_file = udir.join(e.file_stem().unwrap());
                         dst_file.set_extension("PNG");
                         debug!("copy: {:?} to {:?}", src, dst_file);
-                        fs::copy(src, &dst_file).unwrap();
+                        fs::copy(src, &dst_file).map_err(at(&dst_file))?;
                     }
                 }
             }
         }
         info!("Wrote glTF {:?}", output_path);
+        Ok(())
     }
 
     fn push_buffer(&mut self, b: BufferContainer) -> PushBufferResult {
@@ -1287,4 +1314,20 @@ struct PushBufferResult {
     file_name: String,
     len: u32,
     idx: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn linked_png_has_a_mime_type() {
+        let mut model = RdModell::from("rdm/fishery_others_lod2.rdm");
+        model.mat = Some(RdMaterial::from("diffuse.dds"));
+        let builder = RdGltfBuilder::from(model);
+        let image = &builder.image_vec[0];
+        assert_eq!(image.uri.as_deref(), Some("diffuse.PNG"));
+        assert_eq!(image.mime_type.as_ref().unwrap().0, "image/png");
+    }
 }

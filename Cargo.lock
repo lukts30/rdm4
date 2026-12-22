@@ -686,6 +686,7 @@ dependencies = [
  "env_logger",
  "log",
  "rdm4lib",
+ "tempfile",
 ]
 
 [[package]]

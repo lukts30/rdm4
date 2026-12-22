@@ -199,14 +199,18 @@ fn entry_do_work(mut opts: Opts) {
         "Export animation: {}, external animation: {:?}",
         opts.animation, opts.rdanimation
     );
-    if opts.gltf.is_none() {
-        convert_rdm_to_gltf(opts);
+    let result = if opts.gltf.is_none() {
+        convert_rdm_to_gltf(opts)
     } else {
-        convert_gltf_to_rdm(opts);
+        convert_gltf_to_rdm(opts)
+    };
+    if let Err(error) = result {
+        eprintln!("rdm: {error}");
+        std::process::exit(1);
     }
 }
 
-fn convert_rdm_to_gltf(opts: Opts) {
+fn convert_rdm_to_gltf(opts: Opts) -> std::io::Result<()> {
     let mut rdm = RdModell::from(opts.input.as_path());
     if opts.skeleton && opts.rdanimation.is_none() {
         rdm.add_skin();
@@ -228,26 +232,27 @@ fn convert_rdm_to_gltf(opts: Opts) {
     }
     info!("Building glTF");
 
-    gltf_export::build(rdm, opts.out, !opts.force, opts.gltf_export_format);
+    gltf_export::try_build(rdm, opts.out, !opts.force, opts.gltf_export_format)
 }
 
-fn convert_gltf_to_rdm(opts: Opts) {
+fn convert_gltf_to_rdm(opts: Opts) -> std::io::Result<()> {
     let f_path = opts.input.as_path();
     let i_gltf = gltf_reader::ImportedGltf::try_import(
         f_path,
         opts.gltf_mesh_index,
         opts.gltf_node_joint_name_src,
     )
-    .unwrap();
+    .map_err(std::io::Error::other)?;
 
-    let rdm = gltf_reader::ImportedGltf::gltf_to_rdm(
+    let rdm = gltf_reader::ImportedGltf::try_gltf_to_rdm(
         &i_gltf,
         opts.gltf.unwrap(),
         opts.skeleton,
         opts.negative_x_and_v0v2v1,
         opts.no_transform,
         opts.overide_mesh_idx,
-    );
+    )
+    .map_err(std::io::Error::other)?;
 
     if opts.skeleton && opts.animation {
         let jj = rdm.joints.as_ref().unwrap();
@@ -256,7 +261,7 @@ fn convert_gltf_to_rdm(opts: Opts) {
             Some(mut anims) => {
                 for anim in anims.drain(..) {
                     let exp_rdm = RdAnimWriter2::new(anim);
-                    exp_rdm.write_anim_rdm(opts.out.clone(), !opts.force);
+                    exp_rdm.try_write_anim_rdm(opts.out.clone(), !opts.force)?;
                 }
             }
             None => error!("Could not read animation. Does the glTF contain any animations ?"),
@@ -264,8 +269,9 @@ fn convert_gltf_to_rdm(opts: Opts) {
     }
 
     let exp_rdm = RdWriter2::new(rdm);
-    exp_rdm.write_rdm(opts.out, !opts.force);
+    exp_rdm.try_write_rdm(opts.out, !opts.force)?;
     if opts.skeleton && !opts.no_transform {
         error!("glTF skeleton is set, but no_transform is not! Animation & Mesh might be severely deformed! Use --no_transform and apply rotation & translation in the cfg file.");
     }
+    Ok(())
 }

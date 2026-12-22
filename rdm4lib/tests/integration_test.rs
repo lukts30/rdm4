@@ -64,6 +64,21 @@ mod tests {
         );
 
         let gltf_path = output_dir.path().join("out.gltf");
+        use gltf::buffer::Target;
+        let document = gltf::Gltf::open(&gltf_path).unwrap();
+        for primitive in document.meshes().next().unwrap().primitives() {
+            for (_, attribute) in primitive.attributes() {
+                assert_eq!(
+                    attribute.view().unwrap().target(),
+                    Some(Target::ArrayBuffer)
+                );
+            }
+            assert_eq!(
+                primitive.indices().unwrap().view().unwrap().target(),
+                Some(Target::ElementArrayBuffer)
+            );
+        }
+
         if cfg!(target_os = "windows") {
             Command::new("gltf_validator.exe")
                 .arg("-ar")
@@ -125,6 +140,44 @@ mod tests {
                 .parse::<u32>()
                 .unwrap()
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn exports_rigid_cargo_cart_with_full_weight_on_its_only_joint() {
+        let output = tempfile::tempdir().unwrap();
+        for clip in ["work01", "work02"] {
+            let mut model = RdModell::from("rdm/harbor_line_subterrain_cargo_cart_lod0.rdm");
+            model.add_skin();
+            model.add_anim(RdAnim::from(format!(
+                "rdm/harbor_line_subterrain_cargo_cart_{clip}.rdm"
+            )));
+            let path = output.path().join(format!("{clip}.glb"));
+            gltf_export::build(model, Some(path.clone()), true, GltfExportFormat::Glb);
+
+            let (document, buffers, _) = gltf::import(path).unwrap();
+            assert_eq!(document.skins().next().unwrap().joints().count(), 1);
+            assert_eq!(document.animations().count(), 1);
+            let primitive = document
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap();
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let count = reader.read_positions().unwrap().count();
+            assert!(reader
+                .read_joints(0)
+                .unwrap()
+                .into_u16()
+                .eq(vec![[0; 4]; count]));
+            assert!(reader
+                .read_weights(0)
+                .unwrap()
+                .into_f32()
+                .eq(vec![[1.0, 0.0, 0.0, 0.0]; count]));
+        }
     }
 
     #[test]
